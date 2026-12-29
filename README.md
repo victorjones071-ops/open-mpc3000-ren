@@ -146,7 +146,7 @@ The possibilities from here are endless, and **I'm actively looking for develope
 | :--- | :--- | :--- |
 | **Toggle Step Sequencer** | **STEP SEQ** | `G` |
 | **Toggle Step ON / OFF** | **Hit Pad 1–16** or **Click Step** | — |
-| **Switch Bar 1 / Bar 2** | — | `N` |
+| **Switch Bar 1 / Bar 2** | start  <<  >>  end   buttons on transport   — | `N` |
 | **Decrease / Increase Velocity** | — | `[` / `]` |
 | **16-Level Velocity Ramp** | — | `Y` |
 
