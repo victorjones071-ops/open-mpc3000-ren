@@ -2,6 +2,18 @@
 Open-source MPC3000 engine for Akai MPC Renaissance on Linux. Full hardware control unlocked — free forever under AGPLv3.
 # OpenMPC 3000 — Akai MPC Renaissance Quick Reference
 
+## About This Build & Call for Contributors
+
+This release is a **working foundation**—a basic setup built to unlock the Akai MPC Renaissance (`09E8:007F`) natively on Linux with a classic MPC3000-style workflow. 
+
+The possibilities from here are endless, and **I'm actively looking for developers, audio hackers, and MPC enthusiasts to jump in and push this way further than it is right now.** Whether you want to expand the DSP engine, improve the LCD graphics, add deeper MIDI routing, or build out new sequencer features, pull requests and forks are completely welcome.
+
+### Rules of the Road
+* **Keep it free forever:** Because this project is licensed under **GNU AGPLv3**, anything you build on top of this code must remain open source and freely available to the community—no private forks or paywalls.
+* **Clean-room code only:** Please only submit original open-source code. Do not upload copyrighted Akai firmware, ROMs, or proprietary files.
+
+
+
 ## 1. Transport & Recording
 
 | Function | MPC Renaissance Button | PC Key |
@@ -152,3 +164,5 @@ Open-source MPC3000 engine for Akai MPC Renaissance on Linux. Full hardware cont
 * `=` / `-` : Save / Load all 64 pads & waveforms (`kit.mpc3`)
 * `K` / `O` : Save / Load all 8 sequences & mix (`beat.mpc3`)
 * `P` : Bounce active sequence (or full Song) to `render.wav`
+
+
