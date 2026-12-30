@@ -12,7 +12,8 @@ The possibilities from here are endless, and **I'm actively looking for develope
 * **Keep it free forever:** Because this project is licensed under **GNU AGPLv3**, anything you build on top of this code must remain open source and freely available to the community—no private forks or paywalls.
 * **Clean-room code only:** Please only submit original open-source code. Do not upload copyrighted Akai firmware, ROMs, or proprietary files.
 
-
+Updated now audio in and out is set up sampler has been added press shift then sample edit opens sampler press again to close 
+edit sample is single button press sample edit 
 
 ## 1. Transport & Recording
 
