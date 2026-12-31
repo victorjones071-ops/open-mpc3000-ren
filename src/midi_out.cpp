@@ -8,7 +8,7 @@
 
 std::atomic<bool> g_midi_menu(false);
 std::atomic<int>  g_midi_field(0);
-std::atomic<int>  g_midi_dest(1);       // 0=OFF, 1=MPC DIN 1 (Cable 2), 2=MPC DIN 2 (Cable 3), 3=ALSA 14:0
+std::atomic<int>  g_midi_dest(3);       // 0=OFF, 1=MPC DIN 1 (Cable 2), 2=MPC DIN 2 (Cable 3), 3=ALSA 14:0
 std::atomic<int>  g_midi_channel(10);   // 1..16
 std::atomic<int>  g_midi_base_note(36); // 0..112
 std::atomic<bool> g_midi_clock_out(true);
@@ -150,6 +150,25 @@ void midi_out_send_transport(bool start) {
     snd_seq_ev_set_subs(&ev);
     snd_seq_ev_set_direct(&ev);
     ev.type = start ? SND_SEQ_EVENT_START : SND_SEQ_EVENT_STOP;
+    snd_seq_event_output_direct(s_seq, &ev);
+#endif
+}
+
+void midi_out_send_bridge_msg(uint8_t status, uint8_t d1, uint8_t d2) {
+#ifndef _WIN32
+    std::lock_guard<std::mutex> lk(s_midi_mtx);
+    if (!s_seq || s_port < 0 || g_midi_dest.load() != 3) return;
+    snd_seq_event_t ev;
+    snd_seq_ev_clear(&ev);
+    snd_seq_ev_set_source(&ev, s_port);
+    snd_seq_ev_set_subs(&ev);
+    snd_seq_ev_set_direct(&ev);
+    uint8_t cmd = status & 0xF0;
+    uint8_t ch  = status & 0x0F;
+    if (cmd == 0x90)      snd_seq_ev_set_noteon(&ev, ch, d1, d2);
+    else if (cmd == 0x80) snd_seq_ev_set_noteoff(&ev, ch, d1, d2);
+    else if (cmd == 0xB0) snd_seq_ev_set_controller(&ev, ch, d1, d2);
+    else return;
     snd_seq_event_output_direct(s_seq, &ev);
 #endif
 }

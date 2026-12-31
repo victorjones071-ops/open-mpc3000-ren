@@ -11,7 +11,8 @@ constexpr int NUM_BANKS      = 4;
 constexpr int NUM_PADS       = PADS_PER_BANK * NUM_BANKS;
 constexpr int NUM_SEQS       = 8;
 constexpr int PPQN           = 96;
-constexpr int TICKS_PER_LOOP = PPQN * 4 * 2;
+constexpr int MAX_PAD_STEPS  = 64;
+constexpr int TICKS_PER_LOOP = PPQN * 4 * 4;
 
 constexpr int TC_DIVISIONS[6]     = { 0, 48, 32, 24, 16, 12 };
 constexpr const char* TC_NAMES[6] = { "OFF", "1/8", "1/8T", "1/16", "1/16T", "1/32" };
@@ -23,17 +24,31 @@ struct SeqEvent {
 };
 
 extern std::mutex g_seq_mutex;
+struct AutoEvent {
+    int tick = 0;
+    int pad = 0;
+    uint8_t param = 0; // 0=VOL, 1=PAN, 2=TUNE, 3=DECAY, 4=CUTOFF, 5=RESO
+    int16_t value = 0;
+};
+
 extern std::vector<SeqEvent> g_sequences[NUM_SEQS];
+extern std::vector<AutoEvent> g_auto_sequences[NUM_SEQS];
+void record_auto_event(int pad, uint8_t param, int value);
+void clear_pad_automation(int pad);
 extern std::atomic<int>  g_cur_seq;
 extern std::atomic<bool> g_song_mode;
 extern std::atomic<bool> g_note_repeat;
 extern std::atomic<bool> g_playing;
 extern std::atomic<bool> g_recording;
 extern std::atomic<bool> g_overdub;
+extern std::atomic<bool> g_qlink_auto;
 extern std::atomic<bool> g_metronome;
 extern std::atomic<bool> g_step_mode;
 extern std::atomic<int>  g_step_bar;
 extern std::atomic<int>  g_last_step;
+extern std::atomic<int>  g_pad_loop_steps[NUM_PADS];
+extern std::atomic<bool> g_pad_muted[NUM_PADS];
+void set_pad_loop_steps(int pad, int steps);
 extern std::atomic<int>  g_bpm;
 extern std::atomic<int>  g_current_tick;
 extern std::atomic<int>  g_current_bank;

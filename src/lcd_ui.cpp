@@ -122,11 +122,63 @@ void render_openmpc3000(Framebuffer& fb) {
     std::snprintf(pad_line, sizeof(pad_line), "PAD %s%02d: %-14s %s%s",
                   BNK[ap / 16], (ap % 16) + 1, g_pads[ap].name.c_str(),
                   g_playing.load() ? "[PLAY]" : "[STOP]",
-                  g_recording.load() ? "[REC]" : (g_overdub.load() ? "[OVD]" : ""));
+                  g_qlink_auto.load() ? "[Q-AUTO]" : (g_recording.load() ? "[REC]" : (g_overdub.load() ? "[OVD]" : "")));
     fb.draw_text(4, 15, pad_line, false);
     fb.draw_rect(0, 25, HwConfig::LCD_WIDTH - 1, 25, 1);
 
-    if (g_sampler_view.load()) {
+    if (g_naming_view.load()) {
+        int tgt = g_naming_target.load();
+        int pos = std::clamp(g_naming_pos.load(), 0, 11);
+        char buf_copy[13];
+        { std::lock_guard<std::mutex> lk(g_hw_mutex); std::memcpy(buf_copy, g_naming_buf, 13); }
+        const char* title = (tgt == 0) ? "SAVE SAMPLE WAV (.WAV)" : (tgt == 1) ? "SAVE 64-PAD KIT (.MPC3)" : "SAVE BEAT + AUTO (.MPC3)";
+        fb.draw_text(4, 29, title, false);
+        for (int i = 0; i < 12; ++i) {
+            int x0 = 16 + i * 27, x1 = x0 + 23;
+            bool sel = (i == pos);
+            if (sel) fb.fill_rect(x0, 43, x1, 61, 1);
+            else     fb.draw_rect(x0, 43, x1, 61, 1);
+            char ch[2] = { buf_copy[i], '\0' };
+            fb.draw_text(x0 + 9, 49, ch, sel);
+        }
+        fb.draw_text(4, 68, "[WHEEL] CHAR  [CUR </>] SLOT  [ERASE] CLR  [ENT] SAVE", false);
+    } else     if (g_browser_view.load()) {
+        std::string bdir;
+        std::vector<std::string> items;
+        { std::lock_guard<std::mutex> lk(g_hw_mutex); bdir = g_browser_dir; items = g_browser_items; }
+        int idx = std::clamp(g_browser_idx.load(), 0, std::max(0, int(items.size()) - 1));
+        char bhdr[64];
+        std::snprintf(bhdr, sizeof(bhdr), "BROWSE (%d/%d): %-34s", items.empty() ? 0 : idx + 1, int(items.size()), bdir.c_str());
+        fb.draw_text(4, 28, bhdr, false);
+        int start = std::max(0, idx - 2);
+        if (start + 5 > int(items.size())) start = std::max(0, int(items.size()) - 5);
+        for (int r = 0; r < 5 && (start + r) < int(items.size()); ++r) {
+            int ii = start + r, y = 39 + r * 9;
+            bool sel = (ii == idx);
+            if (sel) fb.fill_rect(3, y - 1, HwConfig::LCD_WIDTH - 4, y + 7, 1);
+            char line[64];
+            std::snprintf(line, sizeof(line), "%s %-52s", sel ? ">" : " ", items[ii].c_str());
+            fb.draw_text(5, y, line, sel);
+        }
+    } else     if (g_browser_view.load()) {
+        std::string bdir;
+        std::vector<std::string> items;
+        { std::lock_guard<std::mutex> lk(g_hw_mutex); bdir = g_browser_dir; items = g_browser_items; }
+        int idx = std::clamp(g_browser_idx.load(), 0, std::max(0, int(items.size()) - 1));
+        char bhdr[64];
+        std::snprintf(bhdr, sizeof(bhdr), "BROWSE (%d/%d): %-34s", items.empty() ? 0 : idx + 1, int(items.size()), bdir.c_str());
+        fb.draw_text(4, 28, bhdr, false);
+        int start = std::max(0, idx - 2);
+        if (start + 5 > int(items.size())) start = std::max(0, int(items.size()) - 5);
+        for (int r = 0; r < 5 && (start + r) < int(items.size()); ++r) {
+            int ii = start + r, y = 39 + r * 9;
+            bool sel = (ii == idx);
+            if (sel) fb.fill_rect(3, y - 1, HwConfig::LCD_WIDTH - 4, y + 7, 1);
+            char line[64];
+            std::snprintf(line, sizeof(line), "%s %-52s", sel ? ">" : " ", items[ii].c_str());
+            fb.draw_text(5, y, line, sel);
+        }
+    } else     if (g_sampler_view.load()) {
         SamplerState sst = g_sampler_state.load();
         const char* st_txt = (sst == SamplerState::RECORDING) ? "RECORDING" :
                              (sst == SamplerState::ARMED)     ? "ARMED"     : "IDLE";
@@ -146,33 +198,81 @@ void render_openmpc3000(Framebuffer& fb) {
                       in_lbl[g_sampler_input_mode.load() % 3], g_sampler_thresh_pct.load());
         fb.draw_text(4, 66, s_bot, false);
     } else if (g_trim_view.load()) {
-        fb.draw_text(4, 29, "SAMPLE EDIT / TRIM  [EDIT AGAIN = AUTO-CHOP 16]", false);
-        fb.draw_rect(4, 40, HwConfig::LCD_WIDTH - 5, 81, 1);
+        int tf = std::clamp(g_trim_field.load(), 0, 7);
+        int zm = std::clamp(g_trim_zoom.load(), 1, 8);
+        int slc = std::clamp(g_chop_slices.load(), 2, 16);
         const auto& smp = g_pads[ap].samples;
+
+        fb.draw_rect(4, 27, HwConfig::LCD_WIDTH - 5, 65, 1);
         if (!smp.empty()) {
-            int sx0 = 6 + (g_pads[ap].start_pct * 348) / 100;
-            int sx1 = 6 + (g_pads[ap].end_pct * 348) / 100;
+            double focus = ((tf == 1) ? g_pads[ap].end_pct : g_pads[ap].start_pct) / 100.0;
+            double half_span = 0.5 / double(zm);
+            double v0 = std::clamp(focus - half_span, 0.0, std::max(0.0, 1.0 - 2.0 * half_span));
+            double v1 = std::min(1.0, v0 + 2.0 * half_span);
+            double vspan = std::max(0.001, v1 - v0);
+
             for (int x = 0; x < 348; ++x) {
-                size_t idx = (size_t(x) * smp.size()) / 348;
-                int amp = std::min(19, int(std::abs(smp[idx]) * 19.0f));
-                for (int dy = -amp; dy <= amp; ++dy) fb.set(6 + x, 60 + dy, 1);
+                double norm = v0 + (double(x) / 348.0) * vspan;
+                size_t idx = std::min(smp.size() - 1, size_t(norm * double(smp.size())));
+                int amp = std::min(17, int(std::abs(smp[idx]) * 17.0f));
+                for (int dy = -amp; dy <= amp; ++dy) fb.set(6 + x, 46 + dy, 1);
             }
-            for (int y = 41; y <= 80; ++y) { fb.set(sx0, y, 1); fb.set(sx1, y, 1); }
+            double s_norm = g_pads[ap].start_pct / 100.0;
+            double e_norm = g_pads[ap].end_pct / 100.0;
+            if (s_norm >= v0 && s_norm <= v1) {
+                int sx0 = 6 + int(((s_norm - v0) / vspan) * 347.0);
+                for (int y = 28; y <= 64; ++y) { fb.set(sx0, y, 1); if (y < 33) fb.set(std::min(353, sx0 + 1), y, 1); }
+            }
+            if (e_norm >= v0 && e_norm <= v1) {
+                int sx1 = 6 + int(((e_norm - v0) / vspan) * 347.0);
+                for (int y = 28; y <= 64; ++y) { fb.set(sx1, y, 1); if (y > 59) fb.set(std::max(6, sx1 - 1), y, 1); }
+            }
+        } else {
+            fb.draw_text(118, 43, "NO SAMPLE LOADED ON PAD", false);
+        }
+
+        char t_lbl[8][10];
+        std::snprintf(t_lbl[0], 10, "ST:%2d", g_pads[ap].start_pct);
+        std::snprintf(t_lbl[1], 10, "EN:%3d", g_pads[ap].end_pct);
+        std::snprintf(t_lbl[2], 10, "ZM:%dX", zm);
+        std::snprintf(t_lbl[3], 10, "RV:%s", g_pads[ap].reverse ? "ON" : "OF");
+        std::snprintf(t_lbl[4], 10, "NORM");
+        std::snprintf(t_lbl[5], 10, "TRNC");
+        std::snprintf(t_lbl[6], 10, "SAVE");
+        std::snprintf(t_lbl[7], 10, "CH:%2d", slc);
+
+        for (int i = 0; i < 8; ++i) {
+            int x0 = 4 + i * 44, x1 = x0 + 42;
+            bool sel = (tf == i);
+            if (sel) fb.fill_rect(x0, 68, x1, 81, 1);
+            else     fb.draw_rect(x0, 68, x1, 81, 1);
+            fb.draw_text(x0 + 2, 71, t_lbl[i], sel);
         }
     } else if (g_step_mode.load()) {
-        int sb = g_step_bar.load();
-        char st_hdr[64];
-        std::snprintf(st_hdr, sizeof(st_hdr), "STEP SEQ MATRIX - BAR %d/2", sb + 1);
+        int ls_abs = std::clamp(g_last_step.load(), 0, MAX_PAD_STEPS - 1);
+        int sb = ls_abs / 16;
+        int plen = g_pad_loop_steps[ap].load();
+        char st_hdr[72];
+        std::snprintf(st_hdr, sizeof(st_hdr), "POLY GRID PG:%d/4 | LEN:%2d | STP:%2d %s",
+                      sb + 1, plen, ls_abs + 1, g_pad_muted[ap].load() ? "[MUTED]" : "");
         fb.draw_text(4, 28, st_hdr, false);
         int base = (ap / 8) * 8;
         for (int r = 0; r < 8; ++r) {
             int pi = base + r, y = 38 + r * 6;
+            int rlen = g_pad_loop_steps[pi].load();
+            int p_step = g_playing.load() ? ((tk / 24) % rlen) : -1;
             if (pi == ap) fb.fill_rect(2, y, 36, y + 4, 1);
+            else if (!g_pad_muted[pi].load()) fb.draw_rect(2, y, 36, y + 4, 1);
             for (int s = 0; s < 16; ++s) {
+                int abs_idx = sb * 16 + s;
+                if (abs_idx >= rlen) continue;
                 int x = 42 + s * 19;
                 uint8_t v = get_step_velocity(pi, sb, s);
-                if (v > 0) fb.fill_rect(x, y, x + 15, y + 4, 1);
-                else fb.draw_rect(x, y, x + 15, y + 4, 1);
+                bool cur_cell = (pi == ap && abs_idx == ls_abs);
+                bool play_hd  = (p_step == abs_idx);
+                if (v > 0 || play_hd) fb.fill_rect(x, y, x + 15, y + 4, 1);
+                else                  fb.draw_rect(x, y, x + 15, y + 4, 1);
+                if (cur_cell)         fb.draw_rect(x - 1, y - 1, x + 16, y + 5, 1);
             }
         }
     } else {
@@ -202,6 +302,28 @@ void render_openmpc3000(Framebuffer& fb) {
     { std::lock_guard<std::mutex> lk(g_hw_mutex); st = g_hw_status; }
     fb.draw_rect(0, 84, HwConfig::LCD_WIDTH - 1, 84, 1);
     fb.draw_text(4, 87, st.c_str(), false);
+}
+
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+void render_vmpc_mirror(Framebuffer& fb) {
+    fb.clear();
+    fb.draw_rect(54, 16, 56 + 248 + 1, 18 + 60 + 1, 1);
+    int fd = shm_open("/vmpc_lcd_248x60", O_RDONLY, 0666);
+    if (fd < 0) {
+        fb.draw_text(78, 44, "WAITING FOR VMPC2000XL LCD...", false);
+        return;
+    }
+    uint8_t* buf = (uint8_t*)mmap(nullptr, 248 * 60, PROT_READ, MAP_SHARED, fd, 0);
+    if (buf != MAP_FAILED) {
+        for (int y = 0; y < 60; ++y)
+            for (int x = 0; x < 248; ++x)
+                fb.set(56 + x, 18 + y, buf[y * 248 + x] ? 1 : 0);
+        munmap(buf, 248 * 60);
+    }
+    close(fd);
 }
 
 } // namespace mpc_lcd

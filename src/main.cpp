@@ -5,6 +5,7 @@
 #include "audio.h"
 #include <thread>
 #include <cstdio>
+bool g_bridge_mode = false;
 
 namespace {
     const char* M16[3] = { "OFF", "VELOCITY", "TUNE" };
@@ -94,66 +95,74 @@ namespace {
         g_hw_status = "EXPORTED -> render.wav (" + std::to_string(active_seqs.size()) + " seqs)";
     }
 
-    void kit_io(bool save) {
-        std::fstream f("kit.mpc3", std::ios::binary | (save ? std::ios::out | std::ios::trunc : std::ios::in));
-        if (!f) return;
+    static std::string next_numbered_mpc3(const std::string& dir, const std::string& prefix) {
+        std::error_code ec; std::filesystem::create_directories(dir, ec);
+        for (int n = 1; n <= 999; ++n) {
+            char b[64]; std::snprintf(b, sizeof(b), "%s/%s_%02d.mpc3", dir.c_str(), prefix.c_str(), n);
+            if (!std::filesystem::exists(b, ec)) return b;
+        }
+        return dir + "/" + prefix + "_999.mpc3";
+    }
+    bool kit_io_path(bool save, const std::string& fp) {
+        std::fstream f(fp, std::ios::binary | (save ? (std::ios::out | std::ios::trunc) : std::ios::in));
+        if (!f) return false;
         std::lock_guard alk(g_audio_mutex);
         for (int p = 0; p < NUM_PADS; ++p) {
             if (!save) kill_voices_for_pad(p);
-            size_t nlen = g_pads[p].name.size();
-            if (save) { f.write((char*)&nlen, sizeof(nlen)); if (nlen) f.write(g_pads[p].name.data(), nlen); }
-            else { f.read((char*)&nlen, sizeof(nlen)); g_pads[p].name.resize(nlen); if (nlen) f.read(g_pads[p].name.data(), nlen); }
-
-            size_t slen = g_pads[p].samples.size();
-            if (save) { f.write((char*)&slen, sizeof(slen)); if (slen) f.write((char*)g_pads[p].samples.data(), slen * sizeof(float)); }
-            else { f.read((char*)&slen, sizeof(slen)); g_pads[p].samples.resize(slen); if (slen) f.read((char*)g_pads[p].samples.data(), slen * sizeof(float)); }
-
-            if (save) {
-                f.write((char*)&g_pads[p].tune_semitones, 4); f.write((char*)&g_pads[p].decay_pct, 4);
-                f.write((char*)&g_pads[p].mute_group, 4); f.write((char*)&g_pads[p].start_pct, 4);
-                f.write((char*)&g_pads[p].end_pct, 4); f.write((char*)&g_pads[p].cutoff_pct, 4);
-                f.write((char*)&g_pads[p].reso_pct, 4); f.write((char*)&g_pads[p].volume_pct, 4); f.write((char*)&g_pads[p].pan, 4);
-            } else {
-                f.read((char*)&g_pads[p].tune_semitones, 4); f.read((char*)&g_pads[p].decay_pct, 4);
-                f.read((char*)&g_pads[p].mute_group, 4); f.read((char*)&g_pads[p].start_pct, 4);
-                f.read((char*)&g_pads[p].end_pct, 4); f.read((char*)&g_pads[p].cutoff_pct, 4);
-                f.read((char*)&g_pads[p].reso_pct, 4); f.read((char*)&g_pads[p].volume_pct, 4); f.read((char*)&g_pads[p].pan, 4);
-            }
+            size_t nl = g_pads[p].name.size();
+            if (save) { f.write((char*)&nl, sizeof(nl)); if (nl) f.write(g_pads[p].name.data(), nl); }
+            else { if (!f.read((char*)&nl, sizeof(nl)) || nl > 256) return false; g_pads[p].name.resize(nl); if (nl) f.read(g_pads[p].name.data(), nl); }
+            size_t sl = g_pads[p].samples.size();
+            if (save) { f.write((char*)&sl, sizeof(sl)); if (sl) f.write((char*)g_pads[p].samples.data(), sl * sizeof(float)); }
+            else { if (!f.read((char*)&sl, sizeof(sl)) || sl > SAMPLE_RATE * 120) return false; g_pads[p].samples.resize(sl); if (sl) f.read((char*)g_pads[p].samples.data(), sl * sizeof(float)); }
+            int* fields[9] = { &g_pads[p].tune_semitones, &g_pads[p].decay_pct, &g_pads[p].mute_group, &g_pads[p].start_pct, &g_pads[p].end_pct, &g_pads[p].cutoff_pct, &g_pads[p].reso_pct, &g_pads[p].volume_pct, &g_pads[p].pan };
+            for (int* ptr : fields) { if (save) f.write((char*)ptr, 4); else f.read((char*)ptr, 4); }
         }
-        std::lock_guard hlk(g_hw_mutex);
-        g_hw_status = save ? "SAVED 64-PAD KIT -> kit.mpc3" : "LOADED 64-PAD KIT <- kit.mpc3";
+        std::lock_guard hlk(g_hw_mutex); g_hw_status = (save ? "SAVED KIT -> " : "LOADED KIT <- ") + fp;
+        return true;
     }
-
-    void beat_io(bool save) {
-        std::fstream f("beat.mpc3", std::ios::binary | (save ? std::ios::out | std::ios::trunc : std::ios::in));
-        if (!f) return;
+    bool beat_io_path(bool save, const std::string& fp) {
+        std::fstream f(fp, std::ios::binary | (save ? (std::ios::out | std::ios::trunc) : std::ios::in));
+        if (!f) return false;
         int bpm = g_bpm.load(), sw = g_swing.load(), tc = g_tc_index.load();
         if (save) { f.write((char*)&bpm, 4); f.write((char*)&sw, 4); f.write((char*)&tc, 4); }
-        else { f.read((char*)&bpm, 4); f.read((char*)&sw, 4); f.read((char*)&tc, 4); g_bpm = bpm; g_swing = sw; g_tc_index = tc; }
+        else { if (!f.read((char*)&bpm, 4)) return false; f.read((char*)&sw, 4); f.read((char*)&tc, 4); g_bpm = std::clamp(bpm, 40, 240); g_swing = std::clamp(sw, 50, 75); g_tc_index = std::clamp(tc, 0, 5); }
         for (int p = 0; p < NUM_PADS; ++p) {
-            if (save) {
-                f.write((char*)&g_pads[p].tune_semitones, 4); f.write((char*)&g_pads[p].decay_pct, 4);
-                f.write((char*)&g_pads[p].mute_group, 4); f.write((char*)&g_pads[p].start_pct, 4);
-                f.write((char*)&g_pads[p].end_pct, 4); f.write((char*)&g_pads[p].cutoff_pct, 4);
-                f.write((char*)&g_pads[p].reso_pct, 4); f.write((char*)&g_pads[p].volume_pct, 4); f.write((char*)&g_pads[p].pan, 4);
-            } else {
-                f.read((char*)&g_pads[p].tune_semitones, 4); f.read((char*)&g_pads[p].decay_pct, 4);
-                f.read((char*)&g_pads[p].mute_group, 4); f.read((char*)&g_pads[p].start_pct, 4);
-                f.read((char*)&g_pads[p].end_pct, 4); f.read((char*)&g_pads[p].cutoff_pct, 4);
-                f.read((char*)&g_pads[p].reso_pct, 4); f.read((char*)&g_pads[p].volume_pct, 4); f.read((char*)&g_pads[p].pan, 4);
-            }
+            int* fields[9] = { &g_pads[p].tune_semitones, &g_pads[p].decay_pct, &g_pads[p].mute_group, &g_pads[p].start_pct, &g_pads[p].end_pct, &g_pads[p].cutoff_pct, &g_pads[p].reso_pct, &g_pads[p].volume_pct, &g_pads[p].pan };
+            for (int* ptr : fields) { if (save) f.write((char*)ptr, 4); else f.read((char*)ptr, 4); }
         }
         std::lock_guard lk(g_seq_mutex);
-        size_t total_ev = 0;
         for (int s = 0; s < NUM_SEQS; ++s) {
             size_t n = g_sequences[s].size();
             if (save) { f.write((char*)&n, sizeof(n)); if (n) f.write((char*)g_sequences[s].data(), n * sizeof(SeqEvent)); }
-            else { f.read((char*)&n, sizeof(n)); g_sequences[s].resize(n); if (n) f.read((char*)g_sequences[s].data(), n * sizeof(SeqEvent)); }
-            total_ev += n;
+            else { if (!f.read((char*)&n, sizeof(n)) || n > 100000) return false; g_sequences[s].resize(n); if (n) f.read((char*)g_sequences[s].data(), n * sizeof(SeqEvent)); }
         }
-        std::lock_guard hlk(g_hw_mutex);
-        g_hw_status = (save ? "SAVED 8 SEQS -> beat.mpc3 (" : "LOADED 8 SEQS <- beat.mpc3 (") + std::to_string(total_ev) + " ev)";
+        uint32_t auto_magic = 0x41555431u;
+        if (save) {
+            f.write((char*)&auto_magic, sizeof(auto_magic));
+            for (int s = 0; s < NUM_SEQS; ++s) {
+                size_t an = g_auto_sequences[s].size();
+                f.write((char*)&an, sizeof(an));
+                if (an) f.write((char*)g_auto_sequences[s].data(), an * sizeof(AutoEvent));
+            }
+        } else {
+            uint32_t rd_magic = 0;
+            if (f.read((char*)&rd_magic, sizeof(rd_magic)) && rd_magic == auto_magic) {
+                for (int s = 0; s < NUM_SEQS; ++s) {
+                    size_t an = 0;
+                    if (!f.read((char*)&an, sizeof(an)) || an > 200000) { g_auto_sequences[s].clear(); break; }
+                    g_auto_sequences[s].resize(an);
+                    if (an) f.read((char*)g_auto_sequences[s].data(), an * sizeof(AutoEvent));
+                }
+            } else {
+                for (int s = 0; s < NUM_SEQS; ++s) g_auto_sequences[s].clear();
+            }
+        }
+        std::lock_guard hlk(g_hw_mutex); g_hw_status = (save ? "SAVED BEAT -> " : "LOADED BEAT <- ") + fp;
+        return true;
     }
+    void kit_io(bool save) { if (save) kit_io_path(true, next_numbered_mpc3("samples/Kits", "KIT")); else kit_io_path(false, "kit.mpc3"); }
+    void beat_io(bool save) { if (save) beat_io_path(true, next_numbered_mpc3("samples/Beats", "BEAT")); else beat_io_path(false, "beat.mpc3"); }
 
 #ifdef _WIN32
     void box(HDC hdc, int x1, int y1, int x2, int y2, COLORREF c) {
@@ -410,7 +419,6 @@ namespace {
         if (u_thr.joinable()) u_thr.join();
         if (a_thr.joinable()) a_thr.join();
         midi_out_shutdown();
-        midi_out_shutdown();
         return 0;
     }
 }
@@ -523,7 +531,46 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) { return run_ap
         TextOutA(hdc, 32, 128, l4, (int)std::strlen(l4));
 
         int pbar = tk / (PPQN * 4), pstep = (tk % (PPQN * 4)) / 24;
-        if (g_midi_menu.load()) {
+        if (g_naming_view.load()) {
+            int tgt = g_naming_target.load();
+            int pos = std::clamp(g_naming_pos.load(), 0, 11);
+            char buf_copy[13];
+            { std::lock_guard lk(g_hw_mutex); std::memcpy(buf_copy, g_naming_buf, 13); }
+            box(hdc, 20, 186, 596, 510, RGB(18, 44, 32));
+            SetTextColor(hdc, RGB(120, 255, 175));
+            const char* title = (tgt == 0) ? "=== NAME & SAVE SAMPLE (.WAV) ===" : (tgt == 1) ? "=== NAME & SAVE KIT (.MPC3) ===" : "=== NAME & SAVE BEAT (.MPC3) ===";
+            TextOutA(hdc, 36, 210, title, (int)std::strlen(title));
+            for (int i = 0; i < 12; ++i) {
+                int x0 = 36 + i * 45, x1 = x0 + 39;
+                bool sel = (i == pos);
+                box(hdc, x0, 275, x1, 325, sel ? RGB(80, 195, 255) : RGB(45, 75, 60));
+                SetTextColor(hdc, sel ? RGB(15, 15, 15) : RGB(240, 255, 245));
+                char ch[2] = { buf_copy[i], '\0' };
+                TextOutA(hdc, x0 + 14, 292, ch, 1);
+            }
+            SetTextColor(hdc, RGB(80, 220, 255));
+            TextOutA(hdc, 36, 370, "Hardware: [Data Wheel] Character | [Cursor </>] Slot | [Enter/Save] Confirm", 75);
+            TextOutA(hdc, 36, 400, "Keyboard: Type A-Z / 0-9 directly | [Left/Right] Slot | [Enter] Save | [Esc] Cancel", 83);
+        } else         if (g_browser_view.load()) {
+            std::string bdir; std::vector<std::string> items;
+            { std::lock_guard lk(g_hw_mutex); bdir = g_browser_dir; items = g_browser_items; }
+            int idx = std::clamp(g_browser_idx.load(), 0, std::max(0, int(items.size()) - 1));
+            box(hdc, 20, 186, 596, 510, RGB(18, 44, 32));
+            SetTextColor(hdc, RGB(120, 255, 175));
+            char bt[128]; std::snprintf(bt, sizeof(bt), "=== FILE BROWSER (%d/%d) : %s ===", items.empty() ? 0 : idx + 1, int(items.size()), bdir.c_str());
+            TextOutA(hdc, 32, 198, bt, (int)std::strlen(bt));
+            int st = std::max(0, idx - 5);
+            if (st + 11 > int(items.size())) st = std::max(0, int(items.size()) - 11);
+            for (int r = 0; r < 11 && (st + r) < int(items.size()); ++r) {
+                int ii = st + r, y = 228 + r * 23; bool sel = (ii == idx);
+                if (sel) box(hdc, 28, y - 2, 588, y + 18, RGB(80, 195, 255));
+                SetTextColor(hdc, sel ? RGB(15, 15, 15) : RGB(225, 240, 230));
+                std::string rt = (sel ? "> " : "  ") + items[ii];
+                TextOutA(hdc, 34, y, rt.c_str(), (int)rt.size());
+            }
+            SetTextColor(hdc, RGB(80, 220, 255));
+            TextOutA(hdc, 32, 488, "[Up/Down] Scroll | [Enter] Load/Open | [Left] Up Dir | [Space] Preview | [B] Close", 82);
+        } else         if (g_midi_menu.load()) {
             int mf = g_midi_field.load();
             box(hdc, 20, 186, 596, 510, RGB(18, 44, 32));
             SetTextColor(hdc, RGB(120, 255, 175));
@@ -590,8 +637,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) { return run_ap
         SDL_Window* win = SDL_CreateWindow("OpenMPC 3000 - Akai MPC Renaissance", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 635, 580, SDL_WINDOW_SHOWN);
         SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
         HDC hdc{ ren, font, {255, 255, 255, 255} };
-        sampler_start_thread();
-        std::thread a_thr(audio_sequencer_thread), u_thr(usb_hardware_thread);
+        std::thread a_thr;
+        if (!g_bridge_mode) { sampler_start_thread(); a_thr = std::thread(audio_sequencer_thread); }
+        std::thread u_thr(usb_hardware_thread);
         uint32_t last_tick = SDL_GetTicks();
 
         while (g_running) {
@@ -619,6 +667,33 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) { return run_ap
                     }
                 } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
                     SDL_Keycode wp = ev.key.keysym.sym;
+                    if (g_naming_view.load()) {
+                        if (wp == SDLK_RETURN) { naming_confirm(); continue; }
+                        if (wp == SDLK_ESCAPE) { g_naming_view = false; continue; }
+                        if (wp == VK_LEFT)  { naming_move_pos(-1); continue; }
+                        if (wp == VK_RIGHT) { naming_move_pos(1); continue; }
+                        if (wp == VK_UP)    { naming_scroll_char(1); continue; }
+                        if (wp == VK_DOWN)  { naming_scroll_char(-1); continue; }
+                        if (wp == SDLK_BACKSPACE) {
+                            std::lock_guard lk(g_hw_mutex);
+                            int p = std::clamp(g_naming_pos.load(), 0, 11);
+                            g_naming_buf[p] = ' ';
+                            if (p > 0) g_naming_pos = p - 1;
+                            continue;
+                        }
+                        char ch = 0;
+                        if (wp >= 'a' && wp <= 'z') ch = char(wp - 'a' + 'A');
+                        else if (wp >= 'A' && wp <= 'Z') ch = char(wp);
+                        else if (wp >= '0' && wp <= '9') ch = char(wp);
+                        else if (wp == '-' || wp == '_' || wp == ' ') ch = char(wp);
+                        if (ch != 0) {
+                            std::lock_guard lk(g_hw_mutex);
+                            int p = std::clamp(g_naming_pos.load(), 0, 11);
+                            g_naming_buf[p] = ch;
+                            if (p < 11) g_naming_pos = p + 1;
+                        }
+                        continue;
+                    }
                     int ap = g_last_pad.load();
                     if (wp == VK_OEM_COMMA || wp == VK_F1)       switch_sequence((g_cur_seq.load() + NUM_SEQS - 1) % NUM_SEQS);
                     else if (wp == VK_OEM_PERIOD || wp == VK_F2) switch_sequence((g_cur_seq.load() + 1) % NUM_SEQS);
@@ -630,10 +705,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) { return run_ap
                     else if (wp == VK_OEM_PLUS)  kit_io(true);
                     else if (wp == VK_OEM_MINUS) kit_io(false);
                     else if (wp == VK_F6 || wp == SDLK_BACKSLASH) { bool m = !g_midi_menu.load(); g_midi_menu = m; if (m) { g_trim_view = false; g_step_mode = false; } }
-                    else if (wp == VK_LEFT)  { if (g_midi_menu.load()) g_midi_field = (g_midi_field.load() + 3) % 4; else g_cursor_field = (g_cursor_field.load() + 9) % 10; }
-                    else if (wp == VK_RIGHT) { if (g_midi_menu.load()) g_midi_field = (g_midi_field.load() + 1) % 4; else g_cursor_field = (g_cursor_field.load() + 1) % 10; }
-                    else if (wp == VK_UP)    { if (g_midi_menu.load()) midi_out_adjust_field(1); else adjust_cursor_field(1); }
-                    else if (wp == VK_DOWN)  { if (g_midi_menu.load()) midi_out_adjust_field(-1); else adjust_cursor_field(-1); }
+                    else if (wp == VK_LEFT)  { if (g_browser_view.load()) browser_up_dir(); else if (g_step_mode.load()) g_last_step = (g_last_step.load() + 15) % 16; else if (g_midi_menu.load()) g_midi_field = (g_midi_field.load() + 3) % 4; else g_cursor_field = (g_cursor_field.load() + 9) % 10; }
+                    else if (wp == VK_RIGHT) { if (g_browser_view.load()) browser_enter(true); else if (g_step_mode.load()) g_last_step = (g_last_step.load() + 1) % 16; else if (g_midi_menu.load()) g_midi_field = (g_midi_field.load() + 1) % 4; else g_cursor_field = (g_cursor_field.load() + 1) % 10; }
+                    else if (wp == VK_UP)    { if (g_browser_view.load()) browser_scroll(-1); else if (g_step_mode.load()) { int b = (ap / 16) * 16; g_last_pad = b + ((ap % 16) + 15) % 16; } else if (g_midi_menu.load()) midi_out_adjust_field(1); else adjust_cursor_field(1); }
+                    else if (wp == VK_DOWN)  { if (g_browser_view.load()) browser_scroll(1); else if (g_step_mode.load()) { int b = (ap / 16) * 16; g_last_pad = b + ((ap % 16) + 1) % 16; } else if (g_midi_menu.load()) midi_out_adjust_field(-1); else adjust_cursor_field(-1); }
+                    else if (wp == SDLK_RETURN) { if (g_browser_view.load()) browser_enter(true); else if (g_step_mode.load()) { int b = g_step_bar.load(), stp = g_last_step.load(); toggle_step_event(ap, b, stp, 115); if (has_step_event(ap, b, stp)) trigger_pad(ap, 115, false); } }
                     else if (wp == VK_PRIOR) g_last_pad = (ap > 0) ? ap - 1 : NUM_PADS - 1;
                     else if (wp == VK_NEXT)  g_last_pad = (ap + 1) % NUM_PADS;
                     else if (wp == SDLK_j)   { bool nxt = !g_trim_view.load(); g_trim_view = nxt; if (nxt) g_step_mode = false; }
@@ -648,6 +724,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) { return run_ap
                     }
                     else if (wp == SDLK_y && g_step_mode.load()) apply_16_level_ramp(ap, g_step_bar.load());
                     else if (wp == SDLK_v) { g_trim_view = false; g_step_mode = false; g_16_levels_mode = (g_16_levels_mode.load() + 1) % 3; }
+                    else if (wp == SDLK_q) { bool nxt = !g_qlink_auto.load(); g_qlink_auto = nxt; std::lock_guard lk(g_hw_mutex); g_hw_status = nxt ? "Q-LINK AUTO WRITE: ON" : "Q-LINK AUTO WRITE: OFF"; }
                     else if (wp == SDLK_m) g_pads[ap].mute_group = (g_pads[ap].mute_group + 1) % 5;
                     else if (wp == SDLK_g) { g_trim_view = false; g_16_levels_mode = 0; g_step_mode = !g_step_mode.load(); }
                     else if (wp == SDLK_n) g_step_bar = (g_step_bar.load() + 1) % 2;
@@ -656,8 +733,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) { return run_ap
                     else if (wp == SDLK_o) beat_io(false);
                     else if (wp == SDLK_p) export_wav();
                     else if (wp == SDLK_x) { std::lock_guard lk(g_seq_mutex); auto& sq = g_sequences[g_cur_seq.load()]; sq.erase(std::remove_if(sq.begin(), sq.end(), [ap](const SeqEvent& e){ return e.pad == ap; }), sq.end()); }
-                    else if (wp == SDLK_b) open_wav_for_active_pad(win);
+                    else if (wp == SDLK_b || wp == SDLK_ESCAPE) { if (wp == SDLK_b || g_browser_view.load()) browser_toggle(); }
                     else if (wp == SDLK_l) g_learn_pad = (g_learn_pad.load() < 0) ? 0 : -1;
+                    else if (wp == VK_SPACE && g_browser_view.load()) { browser_enter(false); }
                     else if (wp == VK_SPACE) { bool n = !g_playing.load(); if (n) g_current_tick = 0; g_playing = n; }
                     else if (wp == VK_TAB) g_current_bank = (g_current_bank.load() + 1) % NUM_BANKS;
                     else { SDL_Keycode u = (wp >= 'a' && wp <= 'z') ? (wp - 'a' + 'A') : wp; int loc = key_to_pad(u); if (loc >= 0) handle_pad_hit(loc, 115); }
@@ -666,7 +744,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) { return run_ap
             if (SDL_GetTicks() - last_tick >= 30) {
                 last_tick = SDL_GetTicks();
                 for (int i = 0; i < 16; ++i) if (g_pad_flash[i].load() > 0) g_pad_flash[i] = g_pad_flash[i].load() - 1;
-                if (g_open_browser_req.exchange(false)) open_wav_for_active_pad(win);
+                if (g_open_browser_req.exchange(false)) browser_toggle();
             }
             draw_ui(win, hdc); SDL_RenderPresent(ren); SDL_Delay(10);
         }
@@ -674,11 +752,25 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nShow) { return run_ap
         if (u_thr.joinable()) u_thr.join();
         if (a_thr.joinable()) a_thr.join();
         midi_out_shutdown();
-        midi_out_shutdown();
         if (font) TTF_CloseFont(font);
         SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); TTF_Quit(); SDL_Quit();
         return 0;
     }
 }
-int main() { return run_app(); }
+bool save_named_kit(const std::string& name) {
+    std::error_code ec; std::filesystem::create_directories("samples/Kits", ec);
+    return kit_io_path(true, "samples/Kits/" + name + ".mpc3");
+}
+bool save_named_beat(const std::string& name) {
+    std::error_code ec; std::filesystem::create_directories("samples/Beats", ec);
+    return beat_io_path(true, "samples/Beats/" + name + ".mpc3");
+}
+void save_numbered_kit() { kit_io(true); }
+void save_numbered_beat() { beat_io(true); }
+bool load_mpc3_path(const std::string& fp) {
+    std::string low = fp; for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (low.find("beat") != std::string::npos) return beat_io_path(false, fp) || kit_io_path(false, fp);
+    return kit_io_path(false, fp) || beat_io_path(false, fp);
+}
+int main(int argc, char** argv) { for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--bridge") g_bridge_mode = true; g_midi_dest = 3; return run_app(); }
 #endif

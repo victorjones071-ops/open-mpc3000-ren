@@ -17,3 +17,5 @@ void midi_out_send_pad(int pad, uint8_t velocity);
 void midi_out_send_clock();
 void midi_out_send_transport(bool start);
 const char* midi_out_dest_name();
+
+void midi_out_send_bridge_msg(uint8_t status, uint8_t d1, uint8_t d2);

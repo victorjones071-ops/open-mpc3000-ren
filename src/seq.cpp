@@ -5,16 +5,58 @@
 
 std::mutex g_seq_mutex;
 std::vector<SeqEvent> g_sequences[NUM_SEQS];
+std::vector<AutoEvent> g_auto_sequences[NUM_SEQS];
+
+void record_auto_event(int pad, uint8_t param, int value) {
+    if (!g_playing.load() || (!g_recording.load() && !g_overdub.load() && !g_qlink_auto.load())) return;
+    int tick = ((g_current_tick.load() % TICKS_PER_LOOP) + TICKS_PER_LOOP) % TICKS_PER_LOOP;
+    int seq_idx = g_cur_seq.load();
+    std::lock_guard<std::mutex> lock(g_seq_mutex);
+    auto& aseq = g_auto_sequences[seq_idx];
+    for (auto it = aseq.begin(); it != aseq.end(); ) {
+        if (it->pad == pad && it->param == param && std::abs(it->tick - tick) <= 2) {
+            it = aseq.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    aseq.push_back({ tick, pad, param, static_cast<int16_t>(value) });
+}
+
+void clear_pad_automation(int pad) {
+    int seq_idx = g_cur_seq.load();
+    std::lock_guard<std::mutex> lock(g_seq_mutex);
+    auto& aseq = g_auto_sequences[seq_idx];
+    aseq.erase(std::remove_if(aseq.begin(), aseq.end(), [pad](const AutoEvent& e) {
+        return e.pad == pad;
+    }), aseq.end());
+}
 std::atomic<int>  g_cur_seq(0);
 std::atomic<bool> g_song_mode(false);
 std::atomic<bool> g_note_repeat(false);
 std::atomic<bool> g_playing(false);
 std::atomic<bool> g_recording(true);
 std::atomic<bool> g_overdub(false);
+std::atomic<bool> g_qlink_auto(false);
 std::atomic<bool> g_metronome(true);
 std::atomic<bool> g_step_mode(false);
 std::atomic<int>  g_step_bar(0);
 std::atomic<int>  g_last_step(0);
+std::atomic<int>  g_pad_loop_steps[NUM_PADS];
+std::atomic<bool> g_pad_muted[NUM_PADS];
+static struct PolyInit {
+    PolyInit() {
+        for (int i = 0; i < NUM_PADS; ++i) { g_pad_loop_steps[i] = 16; g_pad_muted[i] = false; }
+    }
+} s_poly_init;
+
+void set_pad_loop_steps(int pad, int steps) {
+    if (pad < 0 || pad >= NUM_PADS) return;
+    int clamped = std::clamp(steps, 1, MAX_PAD_STEPS);
+    g_pad_loop_steps[pad] = clamped;
+    if (g_last_step.load() >= clamped) g_last_step = clamped - 1;
+    g_step_bar = g_last_step.load() / 16;
+}
 std::atomic<int>  g_bpm(94);
 std::atomic<int>  g_current_tick(0);
 std::atomic<int>  g_current_bank(0);
@@ -104,7 +146,11 @@ void apply_16_level_ramp(int pad, int bar_idx) {
 }
 
 void toggle_step_event(int pad, int bar_idx, int step_0_to_15, uint8_t velocity) {
-    g_last_step = step_0_to_15;
+    int abs_step = bar_idx * 16 + step_0_to_15;
+    g_last_step = abs_step;
+    if (pad >= 0 && pad < NUM_PADS && abs_step >= g_pad_loop_steps[pad].load()) {
+        g_pad_loop_steps[pad] = std::clamp(abs_step + 1, 1, MAX_PAD_STEPS);
+    }
     int start_tick = (bar_idx * 16 + step_0_to_15) * 24;
     int end_tick   = start_tick + 24;
     std::lock_guard<std::mutex> lock(g_seq_mutex);

@@ -82,6 +82,21 @@ void init_default_mpc_kit() {
     }
 }
 
+static void apply_auto_at_tick(int seq_idx, int tick) {
+    for (const auto& ae : g_auto_sequences[seq_idx]) {
+        if (ae.tick != tick || ae.pad < 0 || ae.pad >= NUM_PADS) continue;
+        switch (ae.param) {
+            case 0: g_pads[ae.pad].volume_pct     = std::clamp<int>(ae.value, 0, 100); break;
+            case 1: g_pads[ae.pad].pan            = std::clamp<int>(ae.value, -50, 50); break;
+            case 2: g_pads[ae.pad].tune_semitones = std::clamp<int>(ae.value, -24, 24); break;
+            case 3: g_pads[ae.pad].decay_pct      = std::clamp<int>(ae.value, 5, 100); break;
+            case 4: g_pads[ae.pad].cutoff_pct     = std::clamp<int>(ae.value, 0, 100); break;
+            case 5: g_pads[ae.pad].reso_pct       = std::clamp<int>(ae.value, 0, 100); break;
+            default: break;
+        }
+    }
+}
+
 void audio_sequencer_thread() {
     WAVEFORMATEX wfx{ WAVE_FORMAT_PCM, 2, SAMPLE_RATE, SAMPLE_RATE * 4, 4, 16, 0 };
     HANDLE hEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
@@ -124,8 +139,12 @@ void audio_sequencer_thread() {
                     midi_out_send_transport(true);
                     int start_tick = g_current_tick.load();
                     std::lock_guard<std::mutex> slock(g_seq_mutex);
-                    for (const auto& ev : g_sequences[g_cur_seq.load()]) {
-                        if (apply_live_swing(ev.tick) == start_tick) trigger_pad(ev.pad, ev.velocity, false);
+                    int sq0 = g_cur_seq.load();
+                    apply_auto_at_tick(sq0, start_tick);
+                    for (const auto& ev : g_sequences[sq0]) {
+                        if (ev.pad < 0 || ev.pad >= NUM_PADS || g_pad_muted[ev.pad].load()) continue;
+                        int pticks = std::clamp(g_pad_loop_steps[ev.pad].load(), 1, MAX_PAD_STEPS) * 24;
+                        if ((apply_live_swing(ev.tick) % pticks) == (start_tick % pticks)) trigger_pad(ev.pad, ev.velocity, false);
                     }
                     if (g_metronome.load() && (start_tick % PPQN) == 0) {
                         metro_samples = 800;
@@ -155,8 +174,12 @@ void audio_sequencer_thread() {
                                 if (!g_sequences[cand].empty()) { g_cur_seq = cand; break; }
                             }
                         }
-                        for (const auto& ev : g_sequences[g_cur_seq.load()]) {
-                            if (apply_live_swing(ev.tick) == tick) trigger_pad(ev.pad, ev.velocity, false);
+                        int sq1 = g_cur_seq.load();
+                        apply_auto_at_tick(sq1, tick);
+                        for (const auto& ev : g_sequences[sq1]) {
+                            if (ev.pad < 0 || ev.pad >= NUM_PADS || g_pad_muted[ev.pad].load()) continue;
+                            int pticks = std::clamp(g_pad_loop_steps[ev.pad].load(), 1, MAX_PAD_STEPS) * 24;
+                            if ((apply_live_swing(ev.tick) % pticks) == (tick % pticks)) trigger_pad(ev.pad, ev.velocity, false);
                         }
                     }
 

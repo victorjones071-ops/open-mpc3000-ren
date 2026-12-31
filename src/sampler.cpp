@@ -145,7 +145,7 @@ void sampler_stop_and_handoff() {
     g_trim_view = true;
     g_step_mode = false;
     trigger_pad_custom(ap, 115, 0, false, false, true);
-    set_hw_status("CAPTURED -> SAMPLE EDIT (PRESS EDIT=CHOP)");
+    set_hw_status("SAMPLE EDITOR: [CUR] FIELD [WHEEL] EDIT");
 }
 
 #ifndef _WIN32

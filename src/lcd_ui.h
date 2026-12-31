@@ -22,6 +22,7 @@ void send_sysex_usb(libusb_device_handle* h, const uint8_t* sysex, int len);
 void unlock_screen(libusb_device_handle* h);
 void flush_dirty_rows(libusb_device_handle* h, Framebuffer& fb);
 void render_openmpc3000(Framebuffer& fb);
+void render_vmpc_mirror(Framebuffer& fb);
 
 } // namespace mpc_lcd 
  
